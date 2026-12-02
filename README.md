@@ -1,4 +1,14 @@
-# CyberGRUB-2077
+# cybergrub-mod
+
+Minimal, stripped-down modification of [`adnksharp/CyberGRUB-2077`](https://github.com/adnksharp/CyberGRUB-2077):
+- Pure `#000000` black background with only the chamfered selector box (recolored to cyan `#5bfafa`) — no wallpaper, logo, titles, timeout bar, or footer text.
+- Clean 5-option GRUB menu generator (`EndeavourOS`, `EndeavourOS (Safe Mode)`, `Firmware Settings`, `Reboot`, `Power Off`).
+
+See [`custom/README.md`](./custom/README.md) and run `sudo ./custom/apply.sh` to install (or `sudo ./custom/uninstall.sh` to revert).
+
+---
+
+# CyberGRUB-2077 (Upstream)
 
 ![](./preview.png)
 

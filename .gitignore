@@ -1,1 +1,3 @@
 Ventoy
+__pycache__/
+*.pyc

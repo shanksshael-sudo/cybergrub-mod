@@ -1,0 +1,277 @@
+#! /bin/sh
+set -e
+
+# Custom GRUB menu generator for minimal CyberGRUB-2077 setup:
+# 1) EndeavourOS (primary kernel)
+# 2) EndeavourOS (Safe Mode) (fallback initramfs, when present)
+# 3) Firmware Settings (UEFI fwsetup, when supported)
+# 4) Reboot
+# 5) Power Off
+
+prefix="/usr"
+exec_prefix="/usr"
+datarootdir="/usr/share"
+
+if [ -z "${pkgdatadir}" ]; then
+  pkgdatadir="${datarootdir}/grub"
+fi
+
+. "$pkgdatadir/grub-mkconfig_lib"
+
+export TEXTDOMAIN=grub
+export TEXTDOMAINDIR="${datarootdir}/locale"
+
+OS="${GRUB_DISTRIBUTOR:-EndeavourOS}"
+CLASS="--class endeavouros --class gnu-linux --class gnu --class os"
+FALLBACK_CLASS="--class linux --class gnu-linux --class gnu --class os"
+
+: "${GRUB_UNRESTRICTED_ACCESS_LEVEL=1}"
+: "${GRUB_SIMPLE_ACCESS_LEVEL=0}"
+: "${GRUB_RECOVERY_ACCESS_LEVEL=0}"
+
+case ${GRUB_DEVICE} in
+  /dev/loop/*|/dev/loop[0-9])
+    GRUB_DEVICE="$(losetup "${GRUB_DEVICE}" | sed -e "s/^[^(]*(\([^)]\+\)).*/\1/")"
+  ;;
+esac
+
+: "${GRUB_DISABLE_LINUX_PARTUUID=true}"
+
+if ( [ "x${GRUB_DEVICE_UUID}" = "x" ] && [ "x${GRUB_DEVICE_PARTUUID}" = "x" ] ) \
+    || ( [ "x${GRUB_DISABLE_LINUX_UUID}" = "xtrue" ] \
+	&& [ "x${GRUB_DISABLE_LINUX_PARTUUID}" = "xtrue" ] ) \
+    || ( ! findfs UUID="${GRUB_DEVICE_UUID}" > /dev/null 2>&1 \
+	&& ! findfs PARTUUID="${GRUB_DEVICE_PARTUUID}" > /dev/null 2>&1 ) \
+    || ( test -e "${GRUB_DEVICE}" && ( uses_abstraction "${GRUB_DEVICE}" lvm || uses_abstraction "${GRUB_DEVICE}" diskfilter ) ); then
+  LINUX_ROOT_DEVICE=${GRUB_DEVICE}
+elif [ "x${GRUB_DEVICE_UUID}" = "x" ] \
+    || [ "x${GRUB_DISABLE_LINUX_UUID}" = "xtrue" ]; then
+  LINUX_ROOT_DEVICE=PARTUUID=${GRUB_DEVICE_PARTUUID}
+else
+  LINUX_ROOT_DEVICE=UUID=${GRUB_DEVICE_UUID}
+fi
+
+case x"$GRUB_FS" in
+  xbtrfs)
+    rootsubvol="$(make_system_path_relative_to_its_root /)"
+    rootsubvol="${rootsubvol#/}"
+    if [ "x${rootsubvol}" != x ]; then
+      GRUB_CMDLINE_LINUX="rootflags=subvol=${rootsubvol} ${GRUB_CMDLINE_LINUX}"
+    fi
+    ;;
+  xzfs)
+    rpool="$("${grub_probe}" --device "${GRUB_DEVICE}" --target=fs_label 2>/dev/null || zdb -l "${GRUB_DEVICE}" | awk -F \' '/ name/ { print $2 }')"
+    bootfs="$(make_system_path_relative_to_its_root / | sed -e "s,@$,,")"
+    if [ -n "$rpool" ] && [ -n "$bootfs" ]; then
+      LINUX_ROOT_DEVICE="ZFS=${rpool}${bootfs%/}"
+    else
+      root_dataset="$(zfs list -Ho mountpoint,name | grep '^/[[:space:]]' | tail -n1 | cut -f 2 2>/dev/null || true)"
+      LINUX_ROOT_DEVICE="ZFS=${root_dataset}"
+    fi
+    ;;
+esac
+
+emit_linux_entry ()
+{
+  title="$1"
+  entry_class="$2"
+  entry_id="$3"
+  args="$4"
+  initrd="$5"
+
+  allowed_user_list="$(grub_get_auth_user_list "${GRUB_SIMPLE_ACCESS_LEVEL}")"
+  echo "menuentry '$(echo "$title" | grub_quote)' ${entry_class} \$menuentry_id_option '${entry_id}' ${allowed_user_list}{"
+  save_default_entry | grub_add_tab
+
+  if [ "x$GRUB_GFXPAYLOAD_LINUX" = x ]; then
+    echo "	load_video"
+    if grep -qx "CONFIG_FB_EFI=y" "${config}" 2> /dev/null \
+	&& grep -qx "CONFIG_VT_HW_CONSOLE_BINDING=y" "${config}" 2> /dev/null; then
+      echo '	if [ "x$grub_platform" = xefi ]; then'
+      echo "		set gfxpayload=keep"
+      echo '	fi'
+    fi
+  else
+    if [ "x$GRUB_GFXPAYLOAD_LINUX" != xtext ]; then
+      echo "	load_video"
+    fi
+    echo "	set gfxpayload=$GRUB_GFXPAYLOAD_LINUX"
+  fi
+
+  echo "	insmod gzio"
+
+  if [ "x$dirname" = x/ ]; then
+    if [ -z "${prepare_root_cache}" ]; then
+      prepare_root_cache="$(prepare_grub_to_access_device "${GRUB_DEVICE}" | grub_add_tab)"
+    fi
+    printf '%s\n' "${prepare_root_cache}"
+  else
+    if [ -z "${prepare_boot_cache}" ]; then
+      prepare_boot_cache="$(prepare_grub_to_access_device "${GRUB_DEVICE_BOOT}" | grub_add_tab)"
+    fi
+    printf '%s\n' "${prepare_boot_cache}"
+  fi
+
+  message="$(gettext_printf "Loading Linux %s ..." "${version}")"
+  cat << EOF
+	echo	'$(echo "$message" | grub_quote)'
+	linux	${rel_dirname}/${basename} root=${linux_root_device_thisversion} rw ${args}
+EOF
+
+  if test -n "${initrd}" ; then
+    message="$(gettext_printf "Loading initial ramdisk ...")"
+    initrd_path=
+    for i in ${initrd}; do
+      initrd_path="${initrd_path} ${rel_dirname}/${i}"
+    done
+    cat << EOF
+	echo	'$(echo "$message" | grub_quote)'
+	initrd	$(echo $initrd_path)
+EOF
+  fi
+
+  echo "}"
+}
+
+machine="$(uname -m)"
+case "x$machine" in
+  xi?86|xx86_64)
+    list=
+    for i in /boot/vmlinuz-* /vmlinuz-* /boot/kernel-* ; do
+      if grub_file_is_not_garbage "$i" ; then list="$list $i" ; fi
+    done
+    ;;
+  *)
+    list=
+    for i in /boot/vmlinuz-* /boot/vmlinux-* /vmlinuz-* /vmlinux-* /boot/kernel-* ; do
+      if grub_file_is_not_garbage "$i" ; then list="$list $i" ; fi
+    done
+    ;;
+esac
+
+case "$machine" in
+  i?86) GENKERNEL_ARCH="x86" ;;
+  mips|mips64) GENKERNEL_ARCH="mips" ;;
+  mipsel|mips64el) GENKERNEL_ARCH="mipsel" ;;
+  arm*) GENKERNEL_ARCH="arm" ;;
+  *) GENKERNEL_ARCH="$machine" ;;
+esac
+
+prepare_boot_cache=
+prepare_root_cache=
+boot_device_id="$(grub_get_device_id "${GRUB_DEVICE}")"
+
+reverse_sorted_list=$(echo "$list" | tr ' ' '\n' | sed -e 's/\.old$/ 1/; / 1$/! s/$/ 2/' | version_sort -r | sed -e 's/ 1$/.old/; s/ 2$//')
+
+if [ "x$GRUB_TOP_LEVEL" != x ]; then
+  reverse_sorted_list=$(grub_move_to_front "$GRUB_TOP_LEVEL" ${reverse_sorted_list})
+fi
+
+is_primary=true
+for linux in ${reverse_sorted_list}; do
+  gettext_printf "Found linux image: %s\n" "$linux" >&2
+  basename="$(basename "$linux")"
+  dirname="$(dirname "$linux")"
+  rel_dirname="$(make_system_path_relative_to_its_root "$dirname")"
+  version="$(echo "$basename" | sed -e "s,vmlinuz-,,g")"
+  alt_version="$(echo "$version" | sed -e "s,\.old$,,g")"
+  linux_root_device_thisversion="${LINUX_ROOT_DEVICE}"
+
+  initrd_early=
+  for i in ${GRUB_EARLY_INITRD_LINUX_STOCK} \
+	   ${GRUB_EARLY_INITRD_LINUX_CUSTOM}; do
+    if test -e "${dirname}/${i}" ; then
+      initrd_early="${initrd_early} ${i}"
+    fi
+  done
+
+  initrd_real=
+  for i in "initrd.img-${version}" "initrd-${version}.img" \
+	   "initrd-${alt_version}.img.old" "initrd-${version}.gz" \
+	   "initrd-${alt_version}.gz.old" "initrd-${version}" \
+	   "initramfs-${version}.img" "initramfs-${alt_version}.img.old" \
+	   "initrd.img-${alt_version}" "initrd-${alt_version}.img" \
+	   "initrd-${alt_version}" "initramfs-${alt_version}.img" \
+	   "initramfs-genkernel-${version}" \
+	   "initramfs-genkernel-${alt_version}" \
+	   "initramfs-genkernel-${GENKERNEL_ARCH}-${version}" \
+	   "initramfs-genkernel-${GENKERNEL_ARCH}-${alt_version}"; do
+    if test -e "${dirname}/${i}" ; then
+      initrd_real="${i}"
+      break
+    fi
+  done
+
+  initrd=
+  if test -n "${initrd_early}" || test -n "${initrd_real}"; then
+    initrd="${initrd_early} ${initrd_real}"
+    initrd_display=
+    for i in ${initrd}; do
+      initrd_display="${initrd_display} ${dirname}/${i}"
+    done
+    gettext_printf "Found initrd image: %s\n" "$(echo "$initrd_display")" >&2
+  fi
+
+  config=
+  for i in "${dirname}/config-${version}" "${dirname}/config-${alt_version}" "/etc/kernels/kernel-config-${version}" ; do
+    if test -e "${i}" ; then
+      config="${i}"
+      break
+    fi
+  done
+
+  initramfs=
+  if test -n "${config}" ; then
+    initramfs="$(grep CONFIG_INITRAMFS_SOURCE= "${config}" | cut -f2 -d= | tr -d \")"
+  fi
+
+  if test -z "${initramfs}" && test -z "${initrd_real}" ; then
+    if [ "x${GRUB_DEVICE_PARTUUID}" = "x" ] \
+	|| [ "x${GRUB_DISABLE_LINUX_PARTUUID}" = "xtrue" ]; then
+      linux_root_device_thisversion=${GRUB_DEVICE}
+    else
+      linux_root_device_thisversion=PARTUUID=${GRUB_DEVICE_PARTUUID}
+    fi
+  fi
+
+  if [ "x$is_primary" = xtrue ]; then
+    primary_title="${OS}"
+    fallback_title="${OS} (Safe Mode)"
+    is_primary=false
+  else
+    primary_title="${OS} (${version})"
+    fallback_title="${OS} (${version} Safe Mode)"
+  fi
+
+  emit_linux_entry "${primary_title}" "${CLASS}" \
+    "gnulinux-${version}-simple-${boot_device_id}" \
+    "${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT}" \
+    "${initrd}"
+
+  if test -e "${dirname}/initramfs-${version}-fallback.img" ; then
+    fallback_initrd="${initrd_early} initramfs-${version}-fallback.img"
+    gettext_printf "Found fallback initrd image(s) in %s:%s\n" "${dirname}" " ${fallback_initrd}" >&2
+    emit_linux_entry "${fallback_title}" "${FALLBACK_CLASS}" \
+      "gnulinux-${version}-fallback-${boot_device_id}" \
+      "${GRUB_CMDLINE_LINUX} ${GRUB_CMDLINE_LINUX_DEFAULT}" \
+      "${fallback_initrd}"
+  fi
+done
+
+allowed_fw_list="$(grub_get_auth_user_list "${GRUB_RECOVERY_ACCESS_LEVEL}")"
+cat << EOF
+if [ "\$grub_platform" = "efi" ]; then
+	fwsetup --is-supported
+	if [ "\$?" = 0 ]; then
+		menuentry 'Firmware Settings' --class uefi --class os \$menuentry_id_option 'uefi-firmware' ${allowed_fw_list}{
+			fwsetup
+		}
+	fi
+fi
+menuentry 'Reboot' --class reboot --class os \$menuentry_id_option 'cybergrub-reboot' {
+	reboot
+}
+menuentry 'Power Off' --class power --class os \$menuentry_id_option 'cybergrub-poweroff' {
+	halt
+}
+EOF

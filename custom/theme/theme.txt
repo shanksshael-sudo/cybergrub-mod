@@ -1,0 +1,29 @@
+# CyberGRUB-2077 Minimal (Selector + Black Background Only)
+title-text: ""
+desktop-color: "#000000"
+terminal-font: "Terminus (TTF) Regular 16"
+terminal-left: "0"
+terminal-top: "0"
+terminal-width: "100%"
+terminal-height: "100%"
+terminal-border: "0"
+
+# Boot menu
++ boot_menu {
+	left = 29%
+	width = 42%
+	top = 30%
+	height = 50%
+	item_font = "Rajdhani Regular 24"
+	item_color = "#f75d54"
+	selected_item_font = "Rajdhani Regular 24"
+	selected_item_color = "#5bfafa"
+	icon_width = 28
+	icon_height = 28
+	item_height = 50
+	item_padding = 8
+	item_icon_space = 12
+	item_spacing = 8
+	scrollbar = false
+	selected_item_pixmap_style = "item/highlight_*.png"
+}
